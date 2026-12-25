@@ -140,9 +140,25 @@ if (ENVIRONMENT_IS_NODE) {
       if (!b) throw new Error(`missing embedded part ${name(id, part)}`);
       return { status: from == null ? 200 : 206, buf: new Uint8Array(await (from == null ? b : b.slice(from, to)).arrayBuffer()) };
     }
-    const r = await fetch(url(id, part), from == null ? {} : { headers: { Range: `bytes=${from}-${to - 1}` } });
-    if (!r.ok) throw new Error(`HTTP ${r.status} for ${url(id, part)}`);
-    return { status: r.status, buf: new Uint8Array(await r.arrayBuffer()) };
+    const fetchFull = async () => {
+      const r = await fetch(url(id, part), { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status} for ${url(id, part)}`);
+      return { status: 200, buf: new Uint8Array(await r.arrayBuffer()) };
+    };
+    if (from == null) {
+      const r = await fetch(url(id, part), { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status} for ${url(id, part)}`);
+      return { status: r.status, buf: new Uint8Array(await r.arrayBuffer()) };
+    }
+    let r = null;
+    try {
+      r = await fetch(url(id, part), { cache: 'no-store', headers: { Range: `bytes=${from}-${to - 1}` } });
+      if (r && r.ok && r.status === 206) {
+        const cl = +(r.headers.get('content-length') || 0);
+        if (cl > 0) return { status: 206, buf: new Uint8Array(await r.arrayBuffer()) };
+      }
+    } catch (e) { r = null; }
+    return await fetchFull();
   };
 
   // where each block of a file sits: raw files are plain slices, deflated ones follow the size list in the index
@@ -377,7 +393,7 @@ if (ENVIRONMENT_IS_NODE) {
         if (D.have.has(n)) continue;
         while (F.busy > 1 && !D.pre) await sleep(150);
         try {
-          const r = await fetch(F.base + n);
+          const r = await fetch(F.base + n, { cache: 'no-store' });
           if (!r.ok) continue;
           const len = +(r.headers.get("Content-Length") || 0);
           await D.c.put(F.base + n, r);
@@ -463,7 +479,7 @@ if (ENVIRONMENT_IS_NODE) {
   };
 
   // the index (and the boot plan's downloads) start now, alongside the wasm download and compile
-  const index = (E ? Promise.resolve(E.index) : fetch(F.base + "index.txt").then(r => r.ok ? r.text() : null))
+  const index = (E ? Promise.resolve(E.index) : fetch(F.base + "index.txt", { cache: 'no-store' }).then(r => r.ok ? r.text() : null))
     .then(t => { if (t) { F.load(t); F.boot(); } else err("[files] no data/index.txt, game files unavailable"); })
     .catch(e => err(`[files] ${e.message}`));
   Module.preRun = [].concat(Module.preRun || []);
