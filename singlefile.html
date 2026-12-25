@@ -40,6 +40,7 @@
     const status = document.getElementById("status");
     const track = document.getElementById("loadTrack");
     const fill = document.getElementById("loadFill");
+    let lastPaint = 0;
     window.uewLoad = {
       status(text, isError) {
         if (!status) return;
@@ -48,6 +49,10 @@
       },
       progress(got, total) {
         if (!fill || !track) return;
+        // the download reports many small pieces: redraw the label about 8 times a second, not on every piece
+        const now = performance.now();
+        if (got < total && now - lastPaint < 120) return;
+        lastPaint = now;
         track.classList.remove("indeterminate");
         fill.classList.remove("error");
         const pct = total > 0 ? Math.max(0, Math.min(100, got / total * 100)) : 0;
@@ -117,6 +122,8 @@
 
     const parts = [];
     for (let i = 0; i < 43; i++) parts.push(base + "game.wasm.part" + String(i).padStart(2, "0"));
+    // the wasm download starts now, together with the scripts, not after them
+    const partFetches = parts.map(fetchPart);
 
     const total = 851471564;
     var Module = {
@@ -140,7 +147,7 @@
     if (parts.length) {
       Module.instantiateWasm = (imports, done) => {
         let got = 0;
-        const res = parts.map(u => fetchPart(u));
+        const res = partFetches;
         const body = new ReadableStream({
           async start(ctl) {
             for (let i = 0; i < res.length; i++) {
@@ -177,26 +184,26 @@
       addEventListener("DOMContentLoaded", show);
     })();
 
-    async function loadScript(name) {
-      const primaryUrl = base + name;
-      const fallbackUrl = FALLBACK + name;
-      return new Promise((resolve, reject) => {
-        const s = document.createElement("script");
-        s.src = primaryUrl;
-        s.onload = () => resolve();
-        s.onerror = () => {
-          const s2 = document.createElement("script");
-          s2.src = fallbackUrl;
-          s2.onload = () => resolve();
-          s2.onerror = () => reject(new Error("failed to load " + name));
-          document.body.appendChild(s2);
-        };
-        document.body.appendChild(s);
-      });
+    async function scriptText(name) {
+      let err = null;
+      for (const prefix of [base, FALLBACK]) {
+        try {
+          const r = await fetch(prefix + name);
+          if (r.ok) return await r.text();
+          err = new Error("HTTP " + r.status + " for " + prefix + name);
+        } catch (e) { err = e; }
+      }
+      throw err;
     }
+    // all scripts download at once (one round trip instead of five), then run in their order
     const scripts = ["ipad_config.js", "uew_webgpu_runtime.js", "ipad_metrics.js", "game.js", "ipad_controls.js"];
-    for (const name of scripts) {
-      await loadScript(name);
+    let texts = null;
+    try { texts = await Promise.all(scripts.map(scriptText)); }
+    catch (e) { if (window.uewLoad) window.uewLoad.fail("Failed to load: " + (e && e.message)); return; }
+    for (let i = 0; i < texts.length; i++) {
+      const s = document.createElement("script");
+      s.textContent = texts[i] + "\n//# sourceURL=" + base + scripts[i];
+      document.body.appendChild(s);
     }
   })();
 </script>

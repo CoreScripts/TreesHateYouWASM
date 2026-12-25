@@ -109,6 +109,8 @@ if (ENVIRONMENT_IS_NODE) {
   };
   const name = (id, part) => part ? `${id}.${part}` : `${id}`;
   const url = (id, part) => F.base + name(id, part);
+  // files come from another origin (a CDN), or from the same server as the page (the local package)
+  const REMOTE = (() => { try { return new URL(F.base, location.href).origin !== location.origin; } catch (e) { return true; } })();
   // bytes [from, to) of one part (all of it when from is null): over HTTP, or from the page itself in a single-file build
   const E = Module.uewEmbed;
   // disk copy (Cache Storage): whole parts saved by the background downloader (diskStart, below). A read slices the
@@ -140,25 +142,32 @@ if (ENVIRONMENT_IS_NODE) {
       if (!b) throw new Error(`missing embedded part ${name(id, part)}`);
       return { status: from == null ? 200 : 206, buf: new Uint8Array(await (from == null ? b : b.slice(from, to)).arrayBuffer()) };
     }
+    const u = url(id, part);
     const fetchFull = async () => {
-      const r = await fetch(url(id, part), { cache: 'no-store' });
-      if (!r.ok) throw new Error(`HTTP ${r.status} for ${url(id, part)}`);
-      return { status: 200, buf: new Uint8Array(await r.arrayBuffer()) };
+      let last = null;
+      // the normal cache first: a part fetched before (this visit or an earlier one) comes from the browser cache.
+      // If a cache entry cannot be used, a reload fetch gets the part straight from the server
+      for (const mode of ['default', 'reload']) {
+        try {
+          const r = await fetch(u, { cache: mode });
+          if (r.ok) return { status: r.status, buf: new Uint8Array(await r.arrayBuffer()) };
+          last = new Error(`HTTP ${r.status} for ${u}`);
+          if (r.status >= 400 && r.status !== 408 && r.status !== 429) break;
+        } catch (e) { last = e; }
+      }
+      throw last || new Error(`Failed to fetch ${u}`);
     };
-    if (from == null) {
-      const r = await fetch(url(id, part), { cache: 'no-store' });
-      if (!r.ok) throw new Error(`HTTP ${r.status} for ${url(id, part)}`);
-      return { status: r.status, buf: new Uint8Array(await r.arrayBuffer()) };
-    }
-    let r = null;
+    // a part on another server (a CDN): ask for it whole. jsDelivr ignores Range headers, and a whole response
+    // is also what the browser cache can keep for the next visit
+    if (from == null || REMOTE) return await fetchFull();
+    // same server: one range request, with the full part as the fallback for servers without Range support
     try {
-      r = await fetch(url(id, part), { cache: 'no-store', headers: { Range: `bytes=${from}-${to - 1}` } });
+      const r = await fetch(u, { headers: { Range: `bytes=${from}-${to - 1}` } });
       if (r && r.ok) {
         const buf = new Uint8Array(await r.arrayBuffer());
-        if (r.status === 206 && buf.length > 0) return { status: 206, buf };
-        if (r.status === 200 && buf.length > 0) return { status: 200, buf };
+        if (buf.length > 0) return { status: r.status, buf };
       }
-    } catch (e) { r = null; }
+    } catch (e) {}
     return await fetchFull();
   };
 
@@ -253,7 +262,15 @@ if (ENVIRONMENT_IS_NODE) {
             const t0 = performance.now();
             const r = await fetchPart(f.id, first.part, from, to);
             let buf = r.buf;
-            // a server without Range support sends the whole part
+            // a server without Range support sends the whole part: keep its other blocks as well, so the
+            // game's later reads of them need no new download
+            if (r.status == 200 && buf.length > to - from) {
+              for (let i = 0; i < L.length; i++) {
+                const e2 = L[i], k2 = key(id, i);
+                if (e2.part !== first.part || (i >= bs[0] && i <= bs[bs.length - 1]) || F.cache.has(k2) || F.pending.has(k2)) continue;
+                unpack(f, i, buf.slice(e2.off, e2.off + e2.len)).then(v => { if (!F.cache.has(k2) && !F.pending.has(k2)) put(k2, v); }).catch(() => {});
+              }
+            }
             if (r.status == 200 && buf.length >= to) buf = buf.slice(from, to);
             if (buf.length != to - from) throw new Error(`HTTP ${r.status}: ${buf.length} bytes for ${url(f.id, first.part)}`);
             F.fetched += buf.length;
@@ -338,19 +355,19 @@ if (ENVIRONMENT_IS_NODE) {
   F.boot = async () => {
     T.sig = F.files.length + ":" + F.files.reduce((a, f) => (a + f.size) % 1e15, 0);
     T.key = "uewBoot:" + location.pathname + ":" + T.sig;
+    // the game image is read whole at startup: fetch it now, alongside the code download and compile
+    const img = !E && F.byPath.get("/image.bin");
+    if (img) blocks(img.id, 0, Math.floor((img.size - 1) / BLOCK));
     let saved = "";
     if (!E && !T.record) {
       // bootplan.txt: "uewasm-boot 1 <sig>" and then the runs; a plan made for other data (the build changed) is ignored
       try {
-        const r = await fetch("bootplan.txt", { cache: "no-cache" });
+        const r = await fetch(F.base.replace(/data\/$/, "") + "bootplan.txt", { cache: "no-cache" });
         const t = r.ok ? (await r.text()).split("\n") : [];
         if (t[0] && t[0].trim() == "uewasm-boot 1 " + T.sig) { saved = (t[1] || "").trim(); T.shipped = !!saved; }
       } catch (e) {}
       if (!saved) try { saved = localStorage.getItem(T.key) || ""; } catch (e) {}
     }
-    // the game image is read whole at startup: fetch it now, alongside the code download and compile
-    const img = !E && F.byPath.get("/image.bin");
-    if (img && !saved) blocks(img.id, 0, Math.floor((img.size - 1) / BLOCK));
     T.plan = saved && !E ? saved.split(",").map(r => r.split(":").map(Number)) : [];
     pump();
     if (T.record) {
@@ -392,10 +409,14 @@ if (ENVIRONMENT_IS_NODE) {
       while (i < order.length && !D.off) {
         const n = order[i++];
         if (D.have.has(n)) continue;
-        while (F.busy > 1 && !D.pre) await sleep(150);
+        // the game's own reads come first: wait while the game downloads or has not drawn a frame yet
+        while ((F.busy > 0 || !D.up) && !D.pre) await sleep(150);
         try {
-          const r = await fetch(F.base + n, { cache: 'no-store' });
-          if (!r.ok) continue;
+          let r = null;
+          for (const mode of ['default', 'reload']) {
+            try { const q = await fetch(F.base + n, { cache: mode }); if (q.ok) { r = q; break; } } catch (e) {}
+          }
+          if (!r) continue;
           const len = +(r.headers.get("Content-Length") || 0);
           await D.c.put(F.base + n, r);
           D.have.add(n);
@@ -410,6 +431,14 @@ if (ENVIRONMENT_IS_NODE) {
     };
     // before the game starts (uewPreloadAll) the downloads have the network to themselves: more at once
     D.pre = !!Module.uewPreloadAll && !T.record;
+    // otherwise the copy waits until the game has drawn its first frames (60 s at most), so the game's own
+    // downloads get the connection while it starts
+    D.up = D.pre;
+    if (!D.up) {
+      const t0 = performance.now();
+      const wait = async () => { while ((Module.uewPresents | 0) < 3 && performance.now() - t0 < 60000) await sleep(250); D.up = true; };
+      wait();
+    }
     Promise.all(Array.from({ length: D.pre ? 6 : 2 }, worker)).finally(() => { D.pre = false; D.finish(); });
   };
 
