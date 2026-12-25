@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Trees Hate You</title>
+<link rel="icon" href="favicon.ico">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; overscroll-behavior: none;
+               -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  canvas { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; aspect-ratio: 960 / 540;
+           width: 100%; height: auto; outline: none; touch-action: none; -webkit-user-select: none; user-select: none;
+           -webkit-tap-highlight-color: transparent; }
+  @media (min-aspect-ratio: 960 / 540) { canvas { width: auto; height: 100%; } }
+  #splash { position: fixed; inset: 0; z-index: 5; background: #000; display: flex; align-items: center; justify-content: center;
+            padding: 24px; box-sizing: border-box; transition: opacity 0.6s ease; }
+  #splash.gone { opacity: 0; pointer-events: none; }
+  #loadBox { width: min(420px, 80vw); display: flex; flex-direction: column; gap: 10px; }
+  #status { min-height: 1.4em; font: 500 15px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif; color: #e4e4e7;
+            text-align: center; }
+  #loadTrack { width: 100%; height: 8px; border-radius: 999px; background: #27272a; overflow: hidden; }
+  #loadFill { width: 0%; height: 100%; border-radius: 999px; background: #a1a1aa; transition: width 0.15s linear; }
+  #loadFill.error { background: #ef4444; }
+  #loadTrack.indeterminate #loadFill { width: 35%; animation: uwbar 1.2s ease-in-out infinite; }
+  @keyframes uwbar { from { margin-left: -35%; } to { margin-left: 100%; } }
+</style>
+</head>
+<body>
+<canvas id="canvas" width="960" height="540" tabindex="0"></canvas>
+<div id="splash">
+  <div id="loadBox">
+    <div id="status" role="status" aria-live="polite">Loading…</div>
+    <div id="loadTrack"><div id="loadFill"></div></div>
+  </div>
+</div>
+<script>
+  // Simple loading screen: one status label and one progress bar. It fades out after the game draws its first frames
+  // (its own intro screens follow), and stays up at least 3 s.
+  (() => {
+    const splash = document.getElementById("splash");
+    const status = document.getElementById("status");
+    const track = document.getElementById("loadTrack");
+    const fill = document.getElementById("loadFill");
+    window.uewLoad = {
+      status(text, isError) {
+        if (!status) return;
+        status.textContent = text || "";
+        status.style.color = isError ? "#fca5a5" : "";
+      },
+      progress(got, total) {
+        if (!fill || !track) return;
+        track.classList.remove("indeterminate");
+        fill.classList.remove("error");
+        const pct = total > 0 ? Math.max(0, Math.min(100, got / total * 100)) : 0;
+        fill.style.width = pct.toFixed(1) + "%";
+        status.textContent = `Loading ${(got / 1048576).toFixed(0)} / ${(total / 1048576).toFixed(0)} MB (${pct.toFixed(0)}%)`;
+        status.style.color = "";
+      },
+      compiling() {
+        if (!fill || !track) return;
+        fill.style.width = "0%";
+        fill.classList.remove("error");
+        track.classList.add("indeterminate");
+        status.textContent = "Compiling…";
+        status.style.color = "";
+      },
+      starting() {
+        if (!fill || !track) return;
+        track.classList.remove("indeterminate");
+        fill.classList.remove("error");
+        fill.style.width = "100%";
+        status.textContent = "Starting…";
+        status.style.color = "";
+      },
+      fail(message) {
+        if (!fill || !track) return;
+        track.classList.remove("indeterminate");
+        fill.classList.add("error");
+        fill.style.width = "100%";
+        status.textContent = message || "Failed to load";
+        status.style.color = "#fca5a5";
+      }
+    };
+    if (!splash) return;
+    const t0 = performance.now();
+    const tick = () => {
+      const n = (window.Module && Module.uewPresents) || 0;
+      if (n >= 5 && performance.now() - t0 >= 3000) { splash.classList.add("gone"); setTimeout(() => splash.remove(), 700); return; }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  })();
+</script>
+<script>
+  const parts = ["game.wasm.part00", "game.wasm.part01", "game.wasm.part02", "game.wasm.part03", "game.wasm.part04", "game.wasm.part05", "game.wasm.part06", "game.wasm.part07", "game.wasm.part08", "game.wasm.part09", "game.wasm.part10", "game.wasm.part11", "game.wasm.part12", "game.wasm.part13", "game.wasm.part14", "game.wasm.part15", "game.wasm.part16", "game.wasm.part17", "game.wasm.part18", "game.wasm.part19", "game.wasm.part20", "game.wasm.part21", "game.wasm.part22", "game.wasm.part23", "game.wasm.part24", "game.wasm.part25", "game.wasm.part26", "game.wasm.part27", "game.wasm.part28", "game.wasm.part29", "game.wasm.part30", "game.wasm.part31", "game.wasm.part32", "game.wasm.part33", "game.wasm.part34", "game.wasm.part35", "game.wasm.part36", "game.wasm.part37", "game.wasm.part38", "game.wasm.part39", "game.wasm.part40", "game.wasm.part41", "game.wasm.part42"];
+  var Module = {
+    canvas: document.getElementById("canvas"),
+    arguments: ["--image", "/image.bin", "--root", "/game", "--save", "/save/TreesHateYou", "--exe", "Trees Hate You.exe", "-force-d3d11", "-screen-fullscreen", "0", "-window-mode", "windowed", "-screen-width", "960", "-screen-height", "540", "-logFile", "-", "-force-gfx-direct", "-job-worker-count", "0"].concat(new URLSearchParams(location.search).getAll("arg")),
+    uewSave: "/save/TreesHateYou",
+    uewSeed: {},
+    uewTiers: {},
+    uewAsyncShaders: true,
+    uewDebugPanel: false,
+    uewNetPlaceholders: false,
+    uewCacheMB: 320,
+    uewGpuMB: 1536,
+    print: t => console.log(t),
+    printErr: t => console.log(t),
+    setStatus: t => { if (t && window.uewLoad) window.uewLoad.status(t); },
+    onRuntimeInitialized: () => { if (window.uewLoad) window.uewLoad.starting(); },
+  };
+  if (parts.length) {
+    // the parts download together and are fed in order to a streaming compile, which runs while they arrive
+    Module.instantiateWasm = (imports, done) => {
+      const total = 851471564;  // game.wasm bytes
+      let got = 0;
+      const res = parts.map(u => fetch(u));
+      const body = new ReadableStream({
+        async start(ctl) {
+          for (let i = 0; i < res.length; i++) {
+            const r = await res[i];
+            if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
+            const rd = r.body.getReader();
+            for (;;) {
+              const { done: end, value } = await rd.read();
+              if (end) break;
+              got += value.length;
+              if (window.uewLoad) window.uewLoad.progress(got, total);
+              ctl.enqueue(value);
+            }
+          }
+          if (window.uewLoad) window.uewLoad.compiling();
+          ctl.close();
+        }
+      });
+      WebAssembly.instantiateStreaming(new Response(body, { headers: { "Content-Type": "application/wasm" } }), imports)
+        .then(r => { if (window.uewLoad) window.uewLoad.starting(); done(r.instance, r.module); })
+        .catch(e => { if (window.uewLoad) window.uewLoad.fail("Failed to load: " + e.message); });
+      return {};
+    };
+  }
+</script>
+<script>
+  // Stage 231 patched Asyncify runtime: no JSPI gate. WebGPU is still required; tell the user if it is missing.
+  (() => {
+    const need = [];
+    if (!(typeof navigator !== "undefined" && navigator.gpu)) need.push("WebGPU");
+    if (!need.length) return;
+    const text = "This browser is missing " + need.join(" and ") + ". On iPad: update to the newest iPadOS supported by the device (iPadOS 26 or later for WebGPU) and open in Safari.";
+    const show = () => { if (window.uewLoad) window.uewLoad.fail(text); setTimeout(show, 500); };
+    addEventListener("DOMContentLoaded", show);
+  })();
+</script>
+<script src="ipad_config.js"></script>
+<script src="uew_webgpu_runtime.js"></script>
+<script src="ipad_metrics.js"></script>
+<script src="game.js"></script>
+<script src="ipad_controls.js"></script>
+</body>
+</html>
