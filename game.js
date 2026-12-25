@@ -153,9 +153,10 @@ if (ENVIRONMENT_IS_NODE) {
     let r = null;
     try {
       r = await fetch(url(id, part), { cache: 'no-store', headers: { Range: `bytes=${from}-${to - 1}` } });
-      if (r && r.ok && r.status === 206) {
-        const cl = +(r.headers.get('content-length') || 0);
-        if (cl > 0) return { status: 206, buf: new Uint8Array(await r.arrayBuffer()) };
+      if (r && r.ok) {
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (r.status === 206 && buf.length > 0) return { status: 206, buf };
+        if (r.status === 200 && buf.length > 0) return { status: 200, buf };
       }
     } catch (e) { r = null; }
     return await fetchFull();
