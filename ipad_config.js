@@ -31,7 +31,7 @@
     rw = Math.max(160, Math.min(4096, +p[0]));
     rh = Math.max(90, Math.min(4096, +p[1]));
   } else {
-    var sc = num('scale', 1);
+    var sc = num('scale', 0.6667);
     sc = Math.max(0.25, Math.min(1, sc));
     rw = Math.max(2, Math.round(960 * sc / 2) * 2);
     rh = Math.max(2, Math.round(540 * sc / 2) * 2);
