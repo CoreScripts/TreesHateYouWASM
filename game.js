@@ -148,7 +148,11 @@ if (ENVIRONMENT_IS_NODE) {
     ldDone(Math.floor(k / 1048576), k % 1048576);
     F.cacheBytes += buf.byteLength;
     while (F.cacheBytes > F.cacheMax) {
-      const [k0, v0] = F.cache.entries().next().value;
+      // keep prefetched blocks the game has not read yet (T.qset); drop the oldest other block instead
+      let k0;
+      for (const kk of F.cache.keys()) if (!T.qset.has(kk)) { k0 = kk; break; }
+      if (k0 === undefined) break;
+      const v0 = F.cache.get(k0);
       F.cache.delete(k0);
       F.cacheBytes -= v0.byteLength;
     }
@@ -176,11 +180,24 @@ if (ENVIRONMENT_IS_NODE) {
     return b;
   };
   F.busy = 0;
+  // at most 6 part downloads at once (the browser's own limit per server), shared by game reads and prefetches, so a
+  // long prefetch list cannot put many whole parts in memory at the same time
+  const net = { n: 0, max: 6, q: [] };
+  const netSlot = fn => new Promise((ok, no) => {
+    const start = () => {
+      net.n++;
+      let p;
+      try { p = Promise.resolve(fn()); } catch (e) { p = Promise.reject(e); }
+      p.then(v => { net.n--; const nx = net.q.shift(); if (nx) nx(); ok(v); },
+             e => { net.n--; const nx = net.q.shift(); if (nx) nx(); no(e); });
+    };
+    if (net.n < net.max) start(); else net.q.push(start);
+  });
   const fetchPart = async (id, part, from, to) => {
     const bl = await diskBlob(name(id, part));
     if (bl) return { status: from == null ? 200 : 206, buf: new Uint8Array(await (from == null ? bl : bl.slice(from, to)).arrayBuffer()) };
     F.busy++;
-    try { return await fetchNet(id, part, from, to); } finally { F.busy--; }
+    try { return await netSlot(() => fetchNet(id, part, from, to)); } finally { F.busy--; }
   };
   const fetchNet = async (id, part, from, to) => {
     if (E) {
@@ -377,22 +394,32 @@ if (ENVIRONMENT_IS_NODE) {
 
   // boot plan: the blocks the game read up to its first few hundred frames, in order, kept from the last session.
   // The next boot fetches them a window ahead of the game (starting while the wasm is still compiling).
-  const T = { key: "", sig: "", seen: new Set(), order: [], rec: true, plan: [], pos: 0, q: [], qset: new Set(),
+  const T = { key: "", sig: "", seen: new Set(), order: [], rec: true, plan: [], pos: 0, q: [], qset: new Set(), qBytes: 0,
               record: /[?&]record=1(&|$)/.test(location.search), posted: 0 };
+  // prefetched blocks kept in memory at most: the game can read them at once, and the rest of the cache stays free
+  const qMax = () => Math.min(128 << 20, F.cacheMax >> 1);
   const pump = () => {
-    while (T.pos < T.plan.length && T.q.length < 160) {
+    while (T.pos < T.plan.length && T.q.length < 160 && T.qBytes < qMax()) {
       const [id, b0, n] = T.plan[T.pos++];
-      if (!F.files[id]) continue;
-      const last = Math.floor((F.files[id].size - 1) / BLOCK), b1 = Math.min(last, b0 + n - 1);
+      const f = F.files[id];
+      if (!f) continue;
+      const last = Math.floor((f.size - 1) / BLOCK), b1 = Math.min(last, b0 + n - 1);
       blocks(id, b0, b1);
-      for (let b = b0; b <= b1; b++) { const k = key(id, b); if (!T.qset.has(k)) { T.qset.add(k); T.q.push(k); } }
+      for (let b = b0; b <= b1; b++) { const k = key(id, b); if (!T.qset.has(k)) { T.qset.add(k); T.q.push(k); T.qBytes += Math.min(BLOCK, f.size - b * BLOCK); } }
     }
   };
   const touch = (id, b0, b1) => {
     for (let b = b0; b <= b1; b++) {
       const k = key(id, b);
       // the game reached a planned block: everything planned before it is behind us too
-      if (T.qset.has(k)) { let x; do { x = T.q.shift(); T.qset.delete(x); } while (x !== k); pump(); }
+      if (T.qset.has(k)) {
+        let x;
+        do {
+          x = T.q.shift(); T.qset.delete(x);
+          T.qBytes = Math.max(0, T.qBytes - Math.min(BLOCK, F.files[Math.floor(x / 1048576)].size - (x % 1048576) * BLOCK));
+        } while (x !== k);
+        pump();
+      }
       if (T.rec && !T.seen.has(k)) { T.seen.add(k); T.order.push(k); }
     }
     if (T.rec && !T.record && T.order.length > 20000) save();
@@ -411,6 +438,10 @@ if (ENVIRONMENT_IS_NODE) {
     T.rec = false;
     try { localStorage.setItem(T.key, runsOf().map(r => r.join(":")).join(",")); } catch (e) {}
   };
+  // the file read order of a normal start, recorded from a real first start (274 blocks, 259 MB). A first visit uses
+  // it, so its boot files download while the wasm compiles, as a returning visit does with its own recorded plan.
+  // It applies only to the same data index (sig).
+  const BOOT = { sig: "160:700034751", runs: "158:0:124,5:0:1,4:0:1,9:0:16,67:0:1,68:0:1,6:0:1,63:0:1,10:0:1,7:0:2,8:0:6,64:0:1,63:5:1,69:0:1,17:0:1,69:1:2,70:0:4,69:3:1,70:4:4,69:4:1,70:8:25,69:5:1,70:33:12,69:6:2,70:45:44,69:8:1,71:0:1,69:9:1,70:89:1,69:10:2,17:1:1,18:0:1,65:0:1,159:0:1,130:0:1,128:0:1,133:0:1,131:0:1,63:1:4,71:1:1" };
   F.boot = async () => {
     T.sig = F.files.length + ":" + F.files.reduce((a, f) => (a + f.size) % 1e15, 0);
     T.key = "uewBoot:" + location.pathname + ":" + T.sig;
@@ -422,6 +453,7 @@ if (ENVIRONMENT_IS_NODE) {
     let saved = "";
     if (!E && !T.record) try { saved = localStorage.getItem(T.key) || ""; } catch (e) {}
     T.plan = parse(saved);
+    if (!T.plan.length && T.sig === BOOT.sig && !Module.uewNoBootPlan) T.plan = parse(BOOT.runs);
     pump();
     if (T.record) {
       // ?record=1: record the whole session and save the plan to the dev server (serve.py) every 5 s
@@ -571,7 +603,8 @@ if (ENVIRONMENT_IS_NODE) {
   const getIndex = async () => {
     for (const b of [F.base].concat(F.alts)) {
       try {
-        for (const mode of ['default', 'reload']) {
+        // no-cache: check with the server that the cached index is the current one (a small file, cheap to revalidate)
+        for (const mode of ['no-cache', 'reload']) {
           const r = await fetch(b + "index.txt", { cache: mode });
           if (r.ok) return await r.text();
           if (r.status >= 400 && r.status !== 408 && r.status !== 429) break;

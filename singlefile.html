@@ -125,8 +125,8 @@
     try { const link = document.querySelector('link[rel="icon"]'); if (link) link.href = base + "favicon.ico"; } catch (e) {}
 
     // one source: the browser cache first, then a reload fetch (a CDN can keep a failed answer in the cache for a while)
-    async function tryFetch(url) {
-      for (const mode of ["default", "reload"]) {
+    async function tryFetch(url, first) {
+      for (const mode of [first || "default", "reload"]) {
         try {
           const r = await fetch(url, { cache: mode });
           if (r.ok) return r;
@@ -135,9 +135,9 @@
       }
       return null;
     }
-    async function fetchAny(path) {
+    async function fetchAny(path, first) {
       for (const src of SOURCES) {
-        const r = await tryFetch(src + path);
+        const r = await tryFetch(src + path, first);
         if (r) return r;
       }
       return null;
@@ -172,7 +172,7 @@
       uewAsyncShaders: true,
       uewDebugPanel: false,
       uewNetPlaceholders: false,
-      uewCacheMB: 320,
+      uewCacheMB: 256,
       uewGpuMB: 1536,
       uewDataUrl: base + "data/",
       uewDataFallbacks: [FALLBACK + "data/", RAW + "data/"],
@@ -224,7 +224,8 @@
     })();
 
     async function scriptText(name) {
-      const r = await fetchAny(name);
+      // no-cache: check with the server that the cached script is the current one
+      const r = await fetchAny(name, "no-cache");
       if (r) return await r.text();
       throw new Error("Failed to load " + name);
     }
