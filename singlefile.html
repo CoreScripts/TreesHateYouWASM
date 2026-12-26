@@ -99,16 +99,9 @@
   (async () => {
     const PRIMARY = "https://cdn.jsdelivr.net/gh/CoreScripts/TreesHateYouWASM@main/";
     const FALLBACK = "https://raw.githack.com/CoreScripts/TreesHateYouWASM/main/";
-    let base = PRIMARY;
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 5000);
-      const r = await fetch(PRIMARY + "ipad_config.js", { cache: "no-store", signal: ctrl.signal, mode: "cors" });
-      clearTimeout(timer);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-    } catch (e) {
-      base = FALLBACK;
-    }
+    // the CDN is asked first; a part or a script that fails there comes from the fallback (fetchPart, scriptText),
+    // so no test request is needed before the downloads start
+    const base = PRIMARY;
     window.__UEW_BASE__ = base;
     try { const link = document.querySelector('link[rel="icon"]'); if (link) link.href = base + "favicon.ico"; } catch (e) {}
 
@@ -122,8 +115,17 @@
 
     const parts = [];
     for (let i = 0; i < 43; i++) parts.push(base + "game.wasm.part" + String(i).padStart(2, "0"));
-    // the wasm download starts now, together with the scripts, not after them
-    const partFetches = parts.map(fetchPart);
+    // the wasm download starts now, together with the scripts, not after them. Only the next few parts run ahead of
+    // the stream: the compile starts on part 00 while later parts still download, instead of all 43 parts ending
+    // together at the end
+    const WINDOW = 6;
+    const jobs = new Array(parts.length);
+    let started = 0;
+    const kick = i => {
+      const lim = Math.min(parts.length, i + WINDOW);
+      while (started < lim) { const k = started++; jobs[k] = fetchPart(parts[k]); }
+    };
+    kick(0);
 
     const total = 851471564;
     var Module = {
@@ -147,11 +149,11 @@
     if (parts.length) {
       Module.instantiateWasm = (imports, done) => {
         let got = 0;
-        const res = partFetches;
         const body = new ReadableStream({
           async start(ctl) {
-            for (let i = 0; i < res.length; i++) {
-              const r = await res[i];
+            for (let i = 0; i < jobs.length; i++) {
+              kick(i);
+              const r = await jobs[i];
               if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
               const rd = r.body.getReader();
               for (;;) {
@@ -161,6 +163,7 @@
                 if (window.uewLoad) window.uewLoad.progress(got, total);
                 ctl.enqueue(value);
               }
+              kick(i + 1);
             }
             if (window.uewLoad) window.uewLoad.compiling();
             ctl.close();

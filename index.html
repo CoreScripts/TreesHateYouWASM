@@ -99,8 +99,17 @@
 </script>
 <script>
   const parts = ["game.wasm.part00", "game.wasm.part01", "game.wasm.part02", "game.wasm.part03", "game.wasm.part04", "game.wasm.part05", "game.wasm.part06", "game.wasm.part07", "game.wasm.part08", "game.wasm.part09", "game.wasm.part10", "game.wasm.part11", "game.wasm.part12", "game.wasm.part13", "game.wasm.part14", "game.wasm.part15", "game.wasm.part16", "game.wasm.part17", "game.wasm.part18", "game.wasm.part19", "game.wasm.part20", "game.wasm.part21", "game.wasm.part22", "game.wasm.part23", "game.wasm.part24", "game.wasm.part25", "game.wasm.part26", "game.wasm.part27", "game.wasm.part28", "game.wasm.part29", "game.wasm.part30", "game.wasm.part31", "game.wasm.part32", "game.wasm.part33", "game.wasm.part34", "game.wasm.part35", "game.wasm.part36", "game.wasm.part37", "game.wasm.part38", "game.wasm.part39", "game.wasm.part40", "game.wasm.part41", "game.wasm.part42"];
-  // the download starts now, while game.js and the other scripts still load
-  const partFetches = parts.map(u => fetch(u));
+  // the download starts now, while game.js and the other scripts still load. Only the next few parts run ahead of
+  // the stream: the compile starts on part 00 while later parts still download, instead of all 43 parts ending
+  // together at the end
+  const WINDOW = 6;
+  const jobs = new Array(parts.length);
+  let started = 0;
+  const kick = i => {
+    const lim = Math.min(parts.length, i + WINDOW);
+    while (started < lim) { const k = started++; jobs[k] = fetch(parts[k]); }
+  };
+  kick(0);
   var Module = {
     canvas: document.getElementById("canvas"),
     arguments: ["--image", "/image.bin", "--root", "/game", "--save", "/save/TreesHateYou", "--exe", "Trees Hate You.exe", "-force-d3d11", "-screen-fullscreen", "0", "-window-mode", "windowed", "-screen-width", "960", "-screen-height", "540", "-logFile", "-", "-force-gfx-direct", "-job-worker-count", "0"].concat(new URLSearchParams(location.search).getAll("arg")),
@@ -122,11 +131,11 @@
     Module.instantiateWasm = (imports, done) => {
       const total = 851471564;  // game.wasm bytes
       let got = 0;
-      const res = partFetches;
       const body = new ReadableStream({
         async start(ctl) {
-          for (let i = 0; i < res.length; i++) {
-            const r = await res[i];
+          for (let i = 0; i < jobs.length; i++) {
+            kick(i);
+            const r = await jobs[i];
             if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
             const rd = r.body.getReader();
             for (;;) {
@@ -136,6 +145,7 @@
               if (window.uewLoad) window.uewLoad.progress(got, total);
               ctl.enqueue(value);
             }
+            kick(i + 1);
           }
           if (window.uewLoad) window.uewLoad.compiling();
           ctl.close();

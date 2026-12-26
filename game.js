@@ -44,7 +44,7 @@ if (ENVIRONMENT_IS_NODE) {
   const BLOCK = 1 << 20;
   const F = Module.uewFiles = {
     base: Module.uewDataUrl || "data/", part: 16 << 20, cacheMax: (Module.uewCacheMB || 640) << 20,
-    files: [], byPath: new Map(), dirs: new Map(), cache: new Map(), cacheBytes: 0, pending: new Map(), next: new Map(),
+    files: [], byPath: new Map(), dirs: new Map(), cache: new Map(), cacheBytes: 0, pending: new Map(), next: new Map(), whole: new Map(),
     fetched: 0,
   };
   const norm = p => p.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "").toLowerCase();
@@ -158,8 +158,17 @@ if (ENVIRONMENT_IS_NODE) {
       throw last || new Error(`Failed to fetch ${u}`);
     };
     // a part on another server (a CDN): ask for it whole. jsDelivr ignores Range headers, and a whole response
-    // is also what the browser cache can keep for the next visit
-    if (from == null || REMOTE) return await fetchFull();
+    // is also what the browser cache can keep for the next visit. All reads of one part share a single download
+    if (from == null || REMOTE) {
+      let p = F.whole.get(u);
+      if (!p) {
+        p = fetchFull();
+        F.whole.set(u, p);
+        const drop = () => { F.whole.delete(u); };
+        p.then(drop, drop);
+      }
+      return await p;
+    }
     // same server: one range request, with the full part as the fallback for servers without Range support
     try {
       const r = await fetch(u, { headers: { Range: `bytes=${from}-${to - 1}` } });
@@ -358,18 +367,22 @@ if (ENVIRONMENT_IS_NODE) {
     // the game image is read whole at startup: fetch it now, alongside the code download and compile
     const img = !E && F.byPath.get("/image.bin");
     if (img) blocks(img.id, 0, Math.floor((img.size - 1) / BLOCK));
+    const parse = s => s && !E ? s.split(",").map(r => r.split(":").map(Number)) : [];
+    // the visitor's own plan is at hand at once, with no network round trip
     let saved = "";
-    if (!E && !T.record) {
-      // bootplan.txt: "uewasm-boot 1 <sig>" and then the runs; a plan made for other data (the build changed) is ignored
+    if (!E && !T.record) try { saved = localStorage.getItem(T.key) || ""; } catch (e) {}
+    T.plan = parse(saved);
+    pump();
+    if (!E && !T.record && !T.plan.length) {
+      // no plan yet: a shipped one (bootplan.txt: "uewasm-boot 1 <sig>" and then the runs; a plan made for other
+      // data, the build changed, is ignored) starts on a first visit
       try {
         const r = await fetch(F.base.replace(/data\/$/, "") + "bootplan.txt", { cache: "no-cache" });
         const t = r.ok ? (await r.text()).split("\n") : [];
         if (t[0] && t[0].trim() == "uewasm-boot 1 " + T.sig) { saved = (t[1] || "").trim(); T.shipped = !!saved; }
       } catch (e) {}
-      if (!saved) try { saved = localStorage.getItem(T.key) || ""; } catch (e) {}
+      if (T.shipped) { T.plan = parse(saved); pump(); }
     }
-    T.plan = saved && !E ? saved.split(",").map(r => r.split(":").map(Number)) : [];
-    pump();
     if (T.record) {
       // ?record=1: record the whole session and save the plan to the dev server (serve.py) every 5 s
       setInterval(() => {
@@ -509,7 +522,7 @@ if (ENVIRONMENT_IS_NODE) {
   };
 
   // the index (and the boot plan's downloads) start now, alongside the wasm download and compile
-  const index = (E ? Promise.resolve(E.index) : fetch(F.base + "index.txt", { cache: 'no-store' }).then(r => r.ok ? r.text() : null))
+  const index = (E ? Promise.resolve(E.index) : fetch(F.base + "index.txt").then(r => r.ok ? r.text() : null))
     .then(t => { if (t) { F.load(t); F.boot(); } else err("[files] no data/index.txt, game files unavailable"); })
     .catch(e => err(`[files] ${e.message}`));
   Module.preRun = [].concat(Module.preRun || []);
