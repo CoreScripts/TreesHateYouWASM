@@ -42,14 +42,16 @@
     const status = document.getElementById("status");
     const track = document.getElementById("loadTrack");
     const fill = document.getElementById("loadFill");
-    let lastPaint = 0;
+    let lastPaint = 0, mode = "", own = "";
     window.uewLoad = {
       status(text, isError) {
+        mode = "";
         if (!status) return;
         status.textContent = text || "";
         status.style.color = isError ? "#fca5a5" : "";
       },
       progress(got, total) {
+        mode = "loading";
         if (!fill || !track) return;
         // the download reports many small pieces: redraw the label about 8 times a second, not on every piece
         const now = performance.now();
@@ -63,6 +65,7 @@
         status.style.color = "";
       },
       compiling() {
+        mode = "compiling";
         if (!fill || !track) return;
         fill.style.width = "0%";
         fill.classList.remove("error");
@@ -71,14 +74,16 @@
         status.style.color = "";
       },
       starting() {
+        mode = "starting";
         if (!fill || !track) return;
         track.classList.remove("indeterminate");
         fill.classList.remove("error");
         fill.style.width = "100%";
-        status.textContent = "Starting…";
+        status.textContent = own = "Starting…";
         status.style.color = "";
       },
       fail(message) {
+        mode = "failed";
         if (!fill || !track) return;
         track.classList.remove("indeterminate");
         fill.classList.add("error");
@@ -90,7 +95,19 @@
     if (!splash) return;
     const t0 = performance.now();
     const tick = () => {
-      const n = (window.Module && Module.uewPresents) || 0;
+      const M = window.Module;
+      const n = (M && M.uewPresents) || 0;
+      // after "Starting…": show what the game still waits for (game files on the way, or the engine setup)
+      if (mode === "starting" && status) {
+        // another part of the page wrote a message (an error): keep that one
+        if (status.textContent !== own) mode = "";
+        else {
+          let d = "";
+          try { d = (M && M.uewLoadDetail && M.uewLoadDetail()) || ""; } catch (e) {}
+          const t = d ? "Starting… " + d : "Starting…";
+          if (t !== own) { status.textContent = own = t; status.style.color = ""; }
+        }
+      }
       if (n >= 5 && performance.now() - t0 >= 3000) { splash.classList.add("gone"); setTimeout(() => splash.remove(), 700); return; }
       requestAnimationFrame(tick);
     };

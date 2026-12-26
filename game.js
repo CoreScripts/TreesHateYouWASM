@@ -43,7 +43,7 @@ if (ENVIRONMENT_IS_NODE) {
   if (typeof ENVIRONMENT_IS_PTHREAD != "undefined" && ENVIRONMENT_IS_PTHREAD) return;   // page-side only; worker threads skip it
   const BLOCK = 1 << 20;
   const F = Module.uewFiles = {
-    base: Module.uewDataUrl || "data/", part: 16 << 20, cacheMax: (Module.uewCacheMB || 640) << 20,
+    base: Module.uewDataUrl || "data/", alts: (Module.uewDataFallbacks || []).slice(), part: 16 << 20, cacheMax: (Module.uewCacheMB || 640) << 20,
     files: [], byPath: new Map(), dirs: new Map(), cache: new Map(), cacheBytes: 0, pending: new Map(), next: new Map(), whole: new Map(),
     fetched: 0,
   };
@@ -92,6 +92,51 @@ if (ENVIRONMENT_IS_NODE) {
     return s;
   };
 
+  // what the game is still waiting on: bytes of game files requested from the index and not here yet. Shown after
+  // "Starting…" in the loading label (F.loading)
+  const LD = { keys: new Set(), left: 0, done: 0, file: new Map(), names: null, text: "", at: -1e9 };
+  const ldAdd = (id, b) => {
+    const f = F.files[id];
+    if (!f || f.stub || !f.size) return;
+    const k = key(id, b);
+    if (LD.keys.has(k)) return;
+    LD.keys.add(k);
+    const len = Math.min(BLOCK, f.size - b * BLOCK);
+    LD.left += len;
+    let e = LD.file.get(id);
+    if (!e) LD.file.set(id, e = { left: 0 });
+    e.left += len;
+  };
+  const ldDone = (id, b) => {
+    const k = key(id, b);
+    if (!LD.keys.has(k)) return;
+    LD.keys.delete(k);
+    const len = Math.min(BLOCK, F.files[id].size - b * BLOCK);
+    LD.left -= len;
+    LD.done += len;
+    const e = LD.file.get(id);
+    if (e) e.left -= len;
+  };
+  F.loading = () => {
+    const now = performance.now();
+    if (now - LD.at < 250) return LD.text;
+    LD.at = now;
+    const mb = n => (n / 1048576).toFixed(n >= 10485760 ? 0 : 1);
+    if (!LD.left) {
+      LD.text = LD.done ? mb(LD.done) + " MB of game files loaded, the game is setting up" : "";
+      return LD.text;
+    }
+    if (!LD.names) { LD.names = new Map(); for (const [p, f] of F.byPath) if (!LD.names.has(f.id)) LD.names.set(f.id, p); }
+    const list = [];
+    for (const [id, e] of LD.file) if (e.left > 0) list.push([id, e.left]);
+    list.sort((a, b) => b[1] - a[1]);
+    const short = p => { p = (p || "?").replace(/^\//, ""); return p.length > 32 ? "…" + p.slice(-31) : p; };
+    const tot = LD.done + LD.left;
+    const top = list.slice(0, 2).map(([id, left]) => short(LD.names.get(id)) + " " + mb(left) + " MB").join(", ");
+    LD.text = mb(tot - LD.left) + " of " + mb(tot) + " MB of game files loaded, " + mb(LD.left) + " MB left: " + top + (list.length > 2 ? ", +" + (list.length - 2) + " more" : "");
+    return LD.text;
+  };
+  Module.uewLoadDetail = F.loading;
   const get = k => {
     const v = F.cache.get(k);
     if (v) { F.cache.delete(k); F.cache.set(k, v); }
@@ -100,6 +145,7 @@ if (ENVIRONMENT_IS_NODE) {
   const put = (k, buf) => {
     if (F.cache.has(k)) return;
     F.cache.set(k, buf);
+    ldDone(Math.floor(k / 1048576), k % 1048576);
     F.cacheBytes += buf.byteLength;
     while (F.cacheBytes > F.cacheMax) {
       const [k0, v0] = F.cache.entries().next().value;
@@ -145,15 +191,19 @@ if (ENVIRONMENT_IS_NODE) {
     const u = url(id, part);
     const fetchFull = async () => {
       let last = null;
-      // the normal cache first: a part fetched before (this visit or an earlier one) comes from the browser cache.
+      // the main server first, then the fallback servers (a CDN can refuse a file for a while).
+      // The normal cache goes first: a part fetched before (this visit or an earlier one) comes from the browser cache.
       // If a cache entry cannot be used, a reload fetch gets the part straight from the server
-      for (const mode of ['default', 'reload']) {
-        try {
-          const r = await fetch(u, { cache: mode });
-          if (r.ok) return { status: r.status, buf: new Uint8Array(await r.arrayBuffer()) };
-          last = new Error(`HTTP ${r.status} for ${u}`);
-          if (r.status >= 400 && r.status !== 408 && r.status !== 429) break;
-        } catch (e) { last = e; }
+      for (const b of [F.base].concat(F.alts)) {
+        const u2 = b + name(id, part);
+        for (const mode of ['default', 'reload']) {
+          try {
+            const r = await fetch(u2, { cache: mode });
+            if (r.ok) return { status: r.status, buf: new Uint8Array(await r.arrayBuffer()) };
+            last = new Error(`HTTP ${r.status} for ${u2}`);
+            if (r.status >= 400 && r.status !== 408 && r.status !== 429) break;
+          } catch (e) { last = e; }
+        }
       }
       throw last || new Error(`Failed to fetch ${u}`);
     };
@@ -245,6 +295,7 @@ if (ENVIRONMENT_IS_NODE) {
     if (hit) return hit;
     let p = F.pending.get(k);
     if (!p) {
+      ldAdd(id, b);
       p = download(F.files[id], b).then(buf => { F.pending.delete(k); F.failed.delete(k); put(k, buf); Module.uewWake(); return buf; },
                                          e => { F.pending.delete(k); F.failed.add(k); Module.uewWake(); throw e; });
       F.pending.set(k, p);
@@ -264,6 +315,7 @@ if (ENVIRONMENT_IS_NODE) {
       const bs = run;
       run = [];
       if (bs.length == 1) { block(id, bs[0]).catch(() => {}); return; }
+      for (const b of bs) ldAdd(id, b);
       const first = L[bs[0]], lastE = L[bs[bs.length - 1]], from = first.off, to = lastE.off + lastE.len;
       const all = (async () => {
         for (let attempt = 0; ; attempt++) {
@@ -325,10 +377,8 @@ if (ENVIRONMENT_IS_NODE) {
 
   // boot plan: the blocks the game read up to its first few hundred frames, in order, kept from the last session.
   // The next boot fetches them a window ahead of the game (starting while the wasm is still compiling).
-  // A plan shipped with the build (bootplan.txt, recorded once with ?record=1 through the menu and into a level) is used
-  // first, so a first-time visitor's downloads also run ahead of the game; the visitor's own plan is the fallback.
   const T = { key: "", sig: "", seen: new Set(), order: [], rec: true, plan: [], pos: 0, q: [], qset: new Set(),
-              record: /[?&]record=1(&|$)/.test(location.search), posted: 0, shipped: false };
+              record: /[?&]record=1(&|$)/.test(location.search), posted: 0 };
   const pump = () => {
     while (T.pos < T.plan.length && T.q.length < 160) {
       const [id, b0, n] = T.plan[T.pos++];
@@ -373,16 +423,6 @@ if (ENVIRONMENT_IS_NODE) {
     if (!E && !T.record) try { saved = localStorage.getItem(T.key) || ""; } catch (e) {}
     T.plan = parse(saved);
     pump();
-    if (!E && !T.record && !T.plan.length) {
-      // no plan yet: a shipped one (bootplan.txt: "uewasm-boot 1 <sig>" and then the runs; a plan made for other
-      // data, the build changed, is ignored) starts on a first visit
-      try {
-        const r = await fetch(F.base.replace(/data\/$/, "") + "bootplan.txt", { cache: "no-cache" });
-        const t = r.ok ? (await r.text()).split("\n") : [];
-        if (t[0] && t[0].trim() == "uewasm-boot 1 " + T.sig) { saved = (t[1] || "").trim(); T.shipped = !!saved; }
-      } catch (e) {}
-      if (T.shipped) { T.plan = parse(saved); pump(); }
-    }
     if (T.record) {
       // ?record=1: record the whole session and save the plan to the dev server (serve.py) every 5 s
       setInterval(() => {
@@ -390,8 +430,7 @@ if (ENVIRONMENT_IS_NODE) {
         T.posted = T.order.length;
         fetch("__bootplan", { method: "POST", body: "uewasm-boot 1 " + T.sig + "\n" + runsOf().map(r => r.join(":")).join(",") + "\n" }).catch(() => {});
       }, 5000);
-    } else if (T.shipped) T.rec = false;
-    else {
+    } else {
       const t = setInterval(() => { if ((Module.uewPresents | 0) >= 300) { clearInterval(t); save(); } }, 1000);
     }
     diskStart();
@@ -426,8 +465,15 @@ if (ENVIRONMENT_IS_NODE) {
         while ((F.busy > 0 || !D.up) && !D.pre) await sleep(150);
         try {
           let r = null;
-          for (const mode of ['default', 'reload']) {
-            try { const q = await fetch(F.base + n, { cache: mode }); if (q.ok) { r = q; break; } } catch (e) {}
+          for (const b of [F.base].concat(F.alts)) {
+            for (const mode of ['default', 'reload']) {
+              try {
+                const q = await fetch(b + n, { cache: mode });
+                if (q.ok) { r = q; break; }
+                if (q.status >= 400 && q.status !== 408 && q.status !== 429) break;
+              } catch (e) {}
+            }
+            if (r) break;
           }
           if (!r) continue;
           const len = +(r.headers.get("Content-Length") || 0);
@@ -503,7 +549,7 @@ if (ENVIRONMENT_IS_NODE) {
   F.report = () => {
     const paths = new Map();
     for (const [p, f] of F.byPath) paths.set(f.id, p);
-    return [`disk copy ${D.done} / ${D.total} parts (${(D.bytes / 1048576).toFixed(0)} MB this visit)`, `boot plan${T.shipped ? " (shipped)" : ""} ${T.plan.length} runs, at ${T.pos}, ${T.q.length} ahead, recorded ${T.order.length} blocks (${T.rec ? "still recording" : "saved"})`, `${F.requests} requests, ${(F.fetchMs / F.requests).toFixed(1)} ms each on average, up to ${F.maxInflight} at once`].concat([...(F.per || [])].sort((x, y) => y[1].bytes - x[1].bytes).slice(0, 15)
+    return [`disk copy ${D.done} / ${D.total} parts (${(D.bytes / 1048576).toFixed(0)} MB this visit)`, `boot plan ${T.plan.length} runs, at ${T.pos}, ${T.q.length} ahead, recorded ${T.order.length} blocks (${T.rec ? "still recording" : "saved"})`, `${F.requests} requests, ${(F.fetchMs / F.requests).toFixed(1)} ms each on average, up to ${F.maxInflight} at once`].concat([...(F.per || [])].sort((x, y) => y[1].bytes - x[1].bytes).slice(0, 15)
       .map(([id, e]) => `${(e.bytes / 1048576).toFixed(0)} MB in ${e.n} (${e.uniq.size} distinct blocks of ${Math.ceil(F.files[id].size / BLOCK)}) ${paths.get(id)}`)).join("\n");
   };
 
@@ -522,7 +568,19 @@ if (ENVIRONMENT_IS_NODE) {
   };
 
   // the index (and the boot plan's downloads) start now, alongside the wasm download and compile
-  const index = (E ? Promise.resolve(E.index) : fetch(F.base + "index.txt").then(r => r.ok ? r.text() : null))
+  const getIndex = async () => {
+    for (const b of [F.base].concat(F.alts)) {
+      try {
+        for (const mode of ['default', 'reload']) {
+          const r = await fetch(b + "index.txt", { cache: mode });
+          if (r.ok) return await r.text();
+          if (r.status >= 400 && r.status !== 408 && r.status !== 429) break;
+        }
+      } catch (e) {}
+    }
+    return null;
+  };
+  const index = (E ? Promise.resolve(E.index) : getIndex())
     .then(t => { if (t) { F.load(t); F.boot(); } else err("[files] no data/index.txt, game files unavailable"); })
     .catch(e => err(`[files] ${e.message}`));
   Module.preRun = [].concat(Module.preRun || []);

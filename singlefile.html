@@ -40,14 +40,16 @@
     const status = document.getElementById("status");
     const track = document.getElementById("loadTrack");
     const fill = document.getElementById("loadFill");
-    let lastPaint = 0;
+    let lastPaint = 0, mode = "", own = "";
     window.uewLoad = {
       status(text, isError) {
+        mode = "";
         if (!status) return;
         status.textContent = text || "";
         status.style.color = isError ? "#fca5a5" : "";
       },
       progress(got, total) {
+        mode = "loading";
         if (!fill || !track) return;
         // the download reports many small pieces: redraw the label about 8 times a second, not on every piece
         const now = performance.now();
@@ -61,6 +63,7 @@
         status.style.color = "";
       },
       compiling() {
+        mode = "compiling";
         if (!fill || !track) return;
         fill.style.width = "0%";
         fill.classList.remove("error");
@@ -69,14 +72,16 @@
         status.style.color = "";
       },
       starting() {
+        mode = "starting";
         if (!fill || !track) return;
         track.classList.remove("indeterminate");
         fill.classList.remove("error");
         fill.style.width = "100%";
-        status.textContent = "Starting…";
+        status.textContent = own = "Starting…";
         status.style.color = "";
       },
       fail(message) {
+        mode = "failed";
         if (!fill || !track) return;
         track.classList.remove("indeterminate");
         fill.classList.add("error");
@@ -88,7 +93,19 @@
     if (!splash) return;
     const t0 = performance.now();
     const tick = () => {
-      const n = (window.Module && Module.uewPresents) || 0;
+      const M = window.Module;
+      const n = (M && M.uewPresents) || 0;
+      // after "Starting…": show what the game still waits for (game files on the way, or the engine setup)
+      if (mode === "starting" && status) {
+        // another part of the page wrote a message (an error): keep that one
+        if (status.textContent !== own) mode = "";
+        else {
+          let d = "";
+          try { d = (M && M.uewLoadDetail && M.uewLoadDetail()) || ""; } catch (e) {}
+          const t = d ? "Starting… " + d : "Starting…";
+          if (t !== own) { status.textContent = own = t; status.style.color = ""; }
+        }
+      }
       if (n >= 5 && performance.now() - t0 >= 3000) { splash.classList.add("gone"); setTimeout(() => splash.remove(), 700); return; }
       requestAnimationFrame(tick);
     };
@@ -99,18 +116,36 @@
   (async () => {
     const PRIMARY = "https://cdn.jsdelivr.net/gh/CoreScripts/TreesHateYouWASM@main/";
     const FALLBACK = "https://raw.githack.com/CoreScripts/TreesHateYouWASM/main/";
-    // the CDN is asked first; a part or a script that fails there comes from the fallback (fetchPart, scriptText),
+    const RAW = "https://raw.githubusercontent.com/CoreScripts/TreesHateYouWASM/main/";
+    const SOURCES = [PRIMARY, FALLBACK, RAW];
+    // the CDN is asked first; a part or a script that fails there comes from the fallbacks (fetchPart, scriptText),
     // so no test request is needed before the downloads start
     const base = PRIMARY;
     window.__UEW_BASE__ = base;
     try { const link = document.querySelector('link[rel="icon"]'); if (link) link.href = base + "favicon.ico"; } catch (e) {}
 
+    // one source: the browser cache first, then a reload fetch (a CDN can keep a failed answer in the cache for a while)
+    async function tryFetch(url) {
+      for (const mode of ["default", "reload"]) {
+        try {
+          const r = await fetch(url, { cache: mode });
+          if (r.ok) return r;
+          if (r.status >= 400 && r.status !== 408 && r.status !== 429) break;
+        } catch (e) {}
+      }
+      return null;
+    }
+    async function fetchAny(path) {
+      for (const src of SOURCES) {
+        const r = await tryFetch(src + path);
+        if (r) return r;
+      }
+      return null;
+    }
     async function fetchPart(url) {
-      try {
-        const r = await fetch(url);
-        if (r.ok) return r;
-      } catch (e) {}
-      return fetch(url.replace(PRIMARY, FALLBACK));
+      const r = await fetchAny(url.slice(PRIMARY.length));
+      if (!r) throw new Error("Failed to load " + url);
+      return r;
     }
 
     const parts = [];
@@ -140,6 +175,7 @@
       uewCacheMB: 320,
       uewGpuMB: 1536,
       uewDataUrl: base + "data/",
+      uewDataFallbacks: [FALLBACK + "data/", RAW + "data/"],
       print: t => console.log(t),
       printErr: t => console.log(t),
       setStatus: t => { if (t && window.uewLoad) window.uewLoad.status(t); },
@@ -188,15 +224,9 @@
     })();
 
     async function scriptText(name) {
-      let err = null;
-      for (const prefix of [base, FALLBACK]) {
-        try {
-          const r = await fetch(prefix + name);
-          if (r.ok) return await r.text();
-          err = new Error("HTTP " + r.status + " for " + prefix + name);
-        } catch (e) { err = e; }
-      }
-      throw err;
+      const r = await fetchAny(name);
+      if (r) return await r.text();
+      throw new Error("Failed to load " + name);
     }
     // all scripts download at once (one round trip instead of five), then run in their order
     const scripts = ["ipad_config.js", "uew_webgpu_runtime.js", "ipad_metrics.js", "game.js", "ipad_controls.js"];
