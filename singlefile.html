@@ -77,7 +77,7 @@
         track.classList.remove("indeterminate");
         fill.classList.remove("error");
         fill.style.width = "100%";
-        status.textContent = own = "Starting…";
+        status.textContent = own = "Almost there!";
         status.style.color = "";
       },
       fail(message) {
@@ -102,7 +102,7 @@
         else {
           let d = "";
           try { d = (M && M.uewLoadDetail && M.uewLoadDetail()) || ""; } catch (e) {}
-          const t = d ? "Starting… " + d : "Starting…";
+          const t = "Almost there!";
           if (t !== own) { status.textContent = own = t; status.style.color = ""; }
         }
       }
@@ -172,8 +172,8 @@
       uewAsyncShaders: true,
       uewDebugPanel: false,
       uewNetPlaceholders: false,
-      uewCacheMB: 256,
-      uewGpuMB: 1536,
+      uewCacheMB: 128,
+      uewGpuMB: 768,
       uewDataUrl: base + "data/",
       uewDataFallbacks: [FALLBACK + "data/", RAW + "data/"],
       print: () => {},
