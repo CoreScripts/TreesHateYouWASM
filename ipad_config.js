@@ -63,7 +63,13 @@
       var origReqAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
       navigator.gpu.requestAdapter = async function (opts) {
         diag.requests++;
-        var a = await origReqAdapter(opts);
+        // Chrome on Windows ignores powerPreference and logs a warning for it: pass the same options without it
+        var o = opts;
+        if (o && o.powerPreference && /Windows/i.test(navigator.userAgent || '')) {
+          o = Object.assign({}, o);
+          delete o.powerPreference;
+        }
+        var a = await origReqAdapter(o);
         if (!a) { diag.adapter = { error: 'requestAdapter returned null' }; return a; }
         var info = null;
         try { if (a.info) info = { vendor: a.info.vendor, architecture: a.info.architecture, device: a.info.device, description: a.info.description }; } catch (e) { }

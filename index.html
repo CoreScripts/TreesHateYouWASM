@@ -40,13 +40,14 @@
     if (/[?&](verbose|log|debug)=1\b/.test(location.search)) return;
     const routine = /^\[(load|mem|thread|hle|registry|rawinput|fileinfo|d3d11|wasapi|hitch|stage238|create|gpuprof)\]/;
     const gpu = /^\[webgpu\]/;
-    const keep = /lost|fail|error|threw|abort|exception|out of memory/i;
+    const keep = /lost|fail|error|abort|exception|out of memory/i;
+    const threw = /\bthrew\b/i;
     for (const name of ["log", "warn", "info", "error", "debug"]) {
       const orig = console[name].bind(console);
       console[name] = (...a) => {
         if (a.length && typeof a[0] === "string") {
           const s = a[0].trim();
-          if (routine.test(s) || (gpu.test(s) && !keep.test(s))) return;
+          if (routine.test(s) || (gpu.test(s) && !keep.test(s) && !(threw.test(s) && !/\b0 threw\b/.test(s)))) return;
         }
         orig(...a);
       };
@@ -113,10 +114,12 @@
     };
     if (!splash) return;
     const t0 = performance.now();
-    const tick = () => {
+    let finished = false;
+    const check = () => {
+      if (finished) return true;
       const M = window.Module;
       const n = (M && M.uewPresents) || 0;
-      // after "Starting…": show what the game still waits for (game files on the way, or the engine setup)
+      // after "Almost there!": show what the game still waits for (game files on the way, or the engine setup)
       if (mode === "starting" && status) {
         // another part of the page wrote a message (an error): keep that one
         if (status.textContent !== own) mode = "";
@@ -127,10 +130,13 @@
           if (t !== own) { status.textContent = own = t; status.style.color = ""; }
         }
       }
-      if (n >= 5 && performance.now() - t0 >= 3000) { splash.classList.add("gone"); setTimeout(() => splash.remove(), 700); return; }
-      requestAnimationFrame(tick);
+      if (n >= 5 && performance.now() - t0 >= 3000) { finished = true; splash.classList.add("gone"); setTimeout(() => splash.remove(), 700); return true; }
+      return false;
     };
+    const tick = () => { if (!check()) requestAnimationFrame(tick); };
     requestAnimationFrame(tick);
+    // a hidden tab gets no animation frames: keep checking on a timer, so the loading screen still goes away
+    const timer = setInterval(() => { if (check()) clearInterval(timer); }, 500);
   })();
 </script>
 <script>
