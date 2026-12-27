@@ -148,10 +148,21 @@ if (ENVIRONMENT_IS_NODE) {
     ldDone(Math.floor(k / 1048576), k % 1048576);
     F.cacheBytes += buf.byteLength;
     while (F.cacheBytes > F.cacheMax) {
-      // keep prefetched blocks the game has not read yet (T.qset); drop the oldest other block instead
+      // keep prefetched blocks the game has not read yet (T.qset); drop the oldest other block instead.
+      // When every cached block is still waiting to be read, drop the oldest prefetched one too, so the
+      // cache never grows past its limit and the game's own blocks are not pushed out again and again
       let k0;
       for (const kk of F.cache.keys()) if (!T.qset.has(kk)) { k0 = kk; break; }
-      if (k0 === undefined) break;
+      if (k0 === undefined) {
+        k0 = F.cache.keys().next().value;
+        if (k0 === undefined) break;
+        if (T.qset.delete(k0)) {
+          const f0 = F.files[Math.floor(k0 / 1048576)];
+          if (f0) T.qBytes = Math.max(0, T.qBytes - Math.min(BLOCK, f0.size - (k0 % 1048576) * BLOCK));
+          const qi = T.q.indexOf(k0);
+          if (qi >= 0) T.q.splice(qi, 1);
+        }
+      }
       const v0 = F.cache.get(k0);
       F.cache.delete(k0);
       F.cacheBytes -= v0.byteLength;
@@ -400,10 +411,16 @@ if (ENVIRONMENT_IS_NODE) {
   const qMax = () => Math.min(128 << 20, F.cacheMax >> 1);
   const pump = () => {
     while (T.pos < T.plan.length && T.q.length < 160 && T.qBytes < qMax()) {
-      const [id, b0, n] = T.plan[T.pos++];
+      const [id, b0, n] = T.plan[T.pos];
       const f = F.files[id];
-      if (!f) continue;
-      const last = Math.floor((f.size - 1) / BLOCK), b1 = Math.min(last, b0 + n - 1);
+      if (!f) { T.pos++; continue; }
+      const last = Math.floor((f.size - 1) / BLOCK);
+      // one planned run can be longer than the qMax budget: fetch only the blocks that fit now and keep
+      // the rest of the run in the plan, so the prefetched blocks never pin more than half of the cache
+      const room = Math.max(BLOCK, qMax() - T.qBytes);
+      const take = Math.max(1, Math.min(n, Math.floor(room / BLOCK)));
+      if (take < n) T.plan[T.pos] = [id, b0 + take, n - take]; else T.pos++;
+      const b1 = Math.min(last, b0 + take - 1);
       blocks(id, b0, b1);
       for (let b = b0; b <= b1; b++) { const k = key(id, b); if (!T.qset.has(k)) { T.qset.add(k); T.q.push(k); T.qBytes += Math.min(BLOCK, f.size - b * BLOCK); } }
     }
