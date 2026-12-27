@@ -35,6 +35,25 @@
   </div>
 </div>
 <script>
+  // Quiet routine engine and WebGPU diagnostics in the console. Add ?verbose=1 to show them again.
+  (() => {
+    if (/[?&](verbose|log|debug)=1\b/.test(location.search)) return;
+    const routine = /^\[(load|mem|thread|hle|registry|rawinput|fileinfo|d3d11|wasapi|hitch|stage238|create|gpuprof)\]/;
+    const gpu = /^\[webgpu\]/;
+    const keep = /lost|fail|error|threw|abort|exception|out of memory/i;
+    for (const name of ["log", "warn", "info", "error", "debug"]) {
+      const orig = console[name].bind(console);
+      console[name] = (...a) => {
+        if (a.length && typeof a[0] === "string") {
+          const s = a[0].trim();
+          if (routine.test(s) || (gpu.test(s) && !keep.test(s))) return;
+        }
+        orig(...a);
+      };
+    }
+  })();
+</script>
+<script>
   (() => {
     const splash = document.getElementById("splash");
     const status = document.getElementById("status");
