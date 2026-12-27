@@ -175,14 +175,14 @@ if (ENVIRONMENT_IS_NODE) {
     let b = D.blobs.get(n);
     if (b) return b;
     try { const r = await D.c.match(F.base + n); b = r ? await r.blob() : null; } catch (e) { b = null; }
-    if (b) { if (D.blobs.size > 256) D.blobs.clear(); D.blobs.set(n, b); }
+    if (b) { if (D.blobs.size > 32) D.blobs.clear(); D.blobs.set(n, b); }
     else D.have.delete(n);
     return b;
   };
   F.busy = 0;
   // at most 6 part downloads at once (the browser's own limit per server), shared by game reads and prefetches, so a
   // long prefetch list cannot put many whole parts in memory at the same time
-  const net = { n: 0, max: 6, q: [] };
+  const net = { n: 0, max: 3, q: [] };
   const netSlot = fn => new Promise((ok, no) => {
     const start = () => {
       net.n++;

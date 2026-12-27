@@ -119,7 +119,7 @@
   // the download starts now, while game.js and the other scripts still load. Only the next few parts run ahead of
   // the stream: the compile starts on part 00 while later parts still download, instead of all 43 parts ending
   // together at the end
-  const WINDOW = 6;
+  const WINDOW = 3;
   const jobs = new Array(parts.length);
   let started = 0;
   const kick = i => {
@@ -136,8 +136,8 @@
     uewAsyncShaders: true,
     uewDebugPanel: false,
     uewNetPlaceholders: false,
-    uewCacheMB: 128,
-    uewGpuMB: 768,
+    uewCacheMB: 32,
+    uewGpuMB: 256,
           print: () => {},
       printErr: t => console.error(t),
     setStatus: t => { if (t && window.uewLoad) window.uewLoad.status(t); },
